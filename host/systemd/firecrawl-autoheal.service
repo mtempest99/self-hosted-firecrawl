@@ -1,0 +1,7 @@
+[Unit]
+Description=Firecrawl auto-heal (restart unhealthy containers)
+After=docker.service
+Requires=docker.service
+[Service]
+Type=oneshot
+ExecStart=/opt/firecrawl/bin/autoheal.sh

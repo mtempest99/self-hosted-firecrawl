@@ -1,0 +1,8 @@
+[Unit]
+Description=Weekly Firecrawl candidate lane test
+[Timer]
+OnCalendar=Wed *-*-* 03:30:00
+RandomizedDelaySec=30min
+Persistent=true
+[Install]
+WantedBy=timers.target

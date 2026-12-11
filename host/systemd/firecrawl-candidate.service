@@ -1,0 +1,8 @@
+[Unit]
+Description=Firecrawl candidate lane: benchmark the newest official build in an isolated side stack (report only)
+After=docker.service network-online.target
+Requires=docker.service
+[Service]
+Type=oneshot
+ExecStart=/opt/firecrawl/bin/candidate-test.sh
+TimeoutStartSec=2h

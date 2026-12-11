@@ -1,0 +1,25 @@
+# Copy to wrangler.toml and fill in your own values (wrangler.toml is git-ignored).
+name = "firecrawl-gateway"
+main = "src/index.js"
+compatibility_date = "2026-12-01"
+
+# Serve it on a route of your own, e.g.:
+# routes = [{ pattern = "firecrawl-gw.example.com", custom_domain = true }]
+
+[vars]
+UPSTREAM = "https://firecrawl.example.com"   # the Tunnel hostname, protected by Cloudflare Access
+UPSTREAM_TIMEOUT_MS = "90000"                # Cloudflare cuts proxied requests at 100 s
+
+# wrangler kv namespace create SITES   /   wrangler kv namespace create USAGE
+[[kv_namespaces]]
+binding = "SITES"
+id = "<SITES namespace id>"
+
+[[kv_namespaces]]
+binding = "USAGE"
+id = "<USAGE namespace id>"
+
+# Secrets (never in this file):
+#   wrangler secret put FIRECRAWL_KEY            # a restricted "rest" key from: sudo bin/fc-key add cf-gateway rest
+#   wrangler secret put CF_ACCESS_CLIENT_ID      # Access service token
+#   wrangler secret put CF_ACCESS_CLIENT_SECRET

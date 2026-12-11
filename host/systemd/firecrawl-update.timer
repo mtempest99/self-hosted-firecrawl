@@ -1,0 +1,8 @@
+[Unit]
+Description=Weekly Firecrawl auto-update
+[Timer]
+OnCalendar=Sun *-*-* 04:30:00
+RandomizedDelaySec=45min
+Persistent=true
+[Install]
+WantedBy=timers.target

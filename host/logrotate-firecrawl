@@ -1,0 +1,10 @@
+/var/log/firecrawl/*.jsonl /var/log/firecrawl/*.log {
+    daily
+    rotate 14
+    compress
+    delaycompress
+    missingok
+    notifempty
+    copytruncate
+    create 0664 root adm
+}

@@ -1,0 +1,7 @@
+[Unit]
+Description=Firecrawl config + queue DB backup
+After=docker.service
+Requires=docker.service
+[Service]
+Type=oneshot
+ExecStart=/opt/firecrawl/bin/backup.sh

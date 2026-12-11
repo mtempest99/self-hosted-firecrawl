@@ -1,0 +1,49 @@
+#!/bin/bash
+# Per-client API keys for the gateway. Run as root on the server.
+#   sudo bin/fc-key add <client> [full|rest]   make a key (printed once); rest = scrape/search/map/ask only
+#   sudo bin/fc-key list                       clients and scopes (never the keys)
+#   sudo bin/fc-key revoke <client>            remove a client's key
+#   sudo bin/fc-key show <client>              print a client's key again (e.g. to set up a new laptop)
+# Keys are stored in secrets/clients.tsv (root 0600); secrets/nginx-clients.map is regenerated from it and nginx
+# is reloaded, so changes take effect in seconds without a restart.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+DB=secrets/clients.tsv; MAP=secrets/nginx-clients.map
+umask 077; mkdir -p secrets; touch "$DB"
+
+render() {
+  local tmp; tmp=$(mktemp secrets/.map.XXXXXX)
+  while IFS=$'\t' read -r client scope key; do
+    [ -n "${key:-}" ] || continue
+    printf '"Bearer %s" "%s:%s";\n' "$key" "$scope" "$client" >> "$tmp"
+    if [ "$scope" = full ]; then
+      printf '"Basic %s" "%s:%s";\n' "$(printf 'firecrawl:%s' "$key" | base64 -w0)" "$scope" "$client" >> "$tmp"
+    fi
+  done < "$DB"
+  chmod 644 "$tmp"; mv "$tmp" "$MAP"   # readable by the nginx container; the directory itself stays root-only
+  if docker compose ps --status running --services 2>/dev/null | grep -qx gateway; then
+    docker compose exec -T gateway nginx -s reload >/dev/null && echo "gateway reloaded"
+  fi
+}
+
+valid_name() { [[ "$1" =~ ^[a-z0-9][a-z0-9._-]{0,39}$ ]] || { echo "client name: a-z 0-9 . _ - (max 40)" >&2; exit 64; }; }
+
+case "${1:-}" in
+  add)
+    c=${2:?client name}; scope=${3:-full}; valid_name "$c"
+    [[ "$scope" = full || "$scope" = rest ]] || { echo "scope must be full or rest" >&2; exit 64; }
+    if awk -F'\t' -v c="$c" '$1==c{f=1} END{exit !f}' "$DB"; then echo "$c already has a key (revoke it first)" >&2; exit 1; fi
+    key="fc-$(head -c 32 /dev/urandom | base64 | tr -dc 'A-Za-z0-9' | head -c 40)"
+    printf '%s\t%s\t%s\n' "$c" "$scope" "$key" >> "$DB"; render
+    echo "client $c ($scope). Key, shown once here (bin/fc-key show $c prints it again):"
+    echo "$key" ;;
+  list)
+    awk -F'\t' 'BEGIN{printf "%-30s %s\n","client","scope"} NF==3{printf "%-30s %s\n",$1,$2}' "$DB" ;;
+  revoke)
+    c=${2:?client name}; valid_name "$c"
+    awk -F'\t' -v c="$c" '$1!=c' "$DB" > "$DB.tmp" && mv "$DB.tmp" "$DB"; render; echo "revoked $c" ;;
+  show)
+    c=${2:?client name}; awk -F'\t' -v c="$c" '$1==c{print $3}' "$DB" ;;
+  render) render ;;
+  *) sed -n '2,8p' "$0"; exit 64 ;;
+esac

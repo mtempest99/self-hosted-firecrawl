@@ -1,0 +1,45 @@
+# Local SearXNG: fallback search provider for ollama-bridge (private Docker network, no host port).
+# Engines (re-tested 2026-12-02 on SearXNG 2026.11.26):
+#  - bing: upstream ships it disabled, so it is enabled explicitly here (main workhorse; answers this IP reliably)
+#  - brave, duckduckgo: good quality but rate-limit/CAPTCHA this IP under load; SearXNG suspends them automatically
+#  - yahoo: removed; it is Bing-backed, so it duplicated Bing and double-boosted Bing's keyword-only matches
+#  - weights: duckduckgo 2.0 > brave 1.3 > bing 1.0 (Bing from this IP often matches only the first word)
+#  - wikipedia: needs general.contact_url since 2026.11 (sent in its User-Agent)
+#  - removed: yandex (foreign/off-topic results); startpage + mojeek are marked inactive upstream (proof-of-work CAPTCHA);
+#    google, qwant, google cse refused this IP (2026-11-27)
+# The smoke test checks that bing and wikipedia are loaded, so an upstream default change cannot silently break this again.
+use_default_settings:
+  engines:
+    keep_only: [bing, brave, duckduckgo, wikipedia]
+general:
+  instance_name: "firecrawl-searxng"
+  contact_url: "https://github.com/searxng/searxng"
+server:
+  secret_key: "set-by-SEARXNG_SECRET-in-.env"   # install.sh generates a unique one
+  limiter: false
+  image_proxy: false
+  public_instance: false
+search:
+  safe_search: 0
+  default_lang: "en-CA"
+  formats: [html, json]
+  ban_time_on_fail: 30
+  max_ban_time_on_fail: 600
+outgoing:
+  request_timeout: 5.0
+  max_request_timeout: 10.0
+  pool_connections: 100
+  pool_maxsize: 20
+engines:
+  - name: bing
+    disabled: false
+    weight: 1.0
+  - name: brave
+    disabled: false
+    weight: 1.3
+  - name: duckduckgo
+    disabled: false
+    weight: 2.0
+  - name: wikipedia
+    disabled: false
+    display_type: ["infobox", "list"]

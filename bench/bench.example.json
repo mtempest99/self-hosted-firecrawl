@@ -1,0 +1,39 @@
+{
+ "_comment": "Copy to bench/bench.json and replace with 100-300 URLs your own agents need, grouped by how a plain fetch or stock Firecrawl handled them (ok, js_empty, antibot, engine_fail, error, transient).",
+ "scrape": [
+  {
+   "class": "ok",
+   "url": "https://example.com/"
+  },
+  {
+   "class": "ok",
+   "url": "https://en.wikipedia.org/wiki/Web_scraping"
+  },
+  {
+   "class": "ok",
+   "url": "https://books.toscrape.com/catalogue/a-light-in-the-attic_1000/index.html"
+  },
+  {
+   "class": "js_empty",
+   "url": "https://quotes.toscrape.com/js/"
+  },
+  {
+   "class": "error",
+   "url": "https://example.com/this-page-does-not-exist"
+  }
+ ],
+ "search": [
+  {
+   "class": "search_ok",
+   "query": "self-hosted firecrawl docker compose"
+  },
+  {
+   "class": "search_ok",
+   "query": "camoufox playwright python"
+  },
+  {
+   "class": "search_ok",
+   "query": "cloudflare tunnel access service token"
+  }
+ ]
+}

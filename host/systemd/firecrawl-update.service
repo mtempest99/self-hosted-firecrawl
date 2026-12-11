@@ -1,0 +1,10 @@
+[Unit]
+Description=Firecrawl auto-update (release-tracking, smoke-tested, auto-rollback)
+After=docker.service network-online.target
+Wants=network-online.target
+Requires=docker.service
+[Service]
+Type=oneshot
+WorkingDirectory=/opt/firecrawl
+ExecStart=/opt/firecrawl/bin/update.sh
+TimeoutStartSec=90min

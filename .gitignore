@@ -1,0 +1,21 @@
+# Never commit anything secret or machine-specific
+.env
+.env.*
+!.env.example
+secrets/
+tls/
+backups/
+src/
+candidate/.env
+*.bak-*
+*.pre-*
+__pycache__/
+*.pyc
+bench/urls*.json
+bench/results/
+bench/*.out
+bench/candidate-*.txt
+cloudflare/gateway/wrangler.toml
+cloudflare/gateway/.wrangler/
+cloudflare/gateway/node_modules/
+.DS_Store
