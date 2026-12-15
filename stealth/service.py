@@ -9,7 +9,7 @@ Extras for the front door:
 
 Behaviour:
 * One browser with a fixed Camoufox fingerprint (FP_OS) and locale/timezone matching this IP (geoip); recycled every
-  RECYCLE_AFTER contexts. A User-Agent passed by the caller is ignored by default: it would contradict the fingerprint.
+  RECYCLE_AFTER contexts or when memory passes RECYCLE_MEM_FRACTION of the limit, without interrupting pages in progress. A User-Agent passed by the caller is ignored by default: it would contradict the fingerprint.
 * Cookies + localStorage persist per registrable domain in /data/profiles (like a returning visitor).
 * Waits smartly for JS pages: DOM ready -> network idle (bounded) -> text-length stable -> optional caller wait.
 * Bot interstitials ("Just a moment", "Checking your browser") get extra time to clear on their own.
@@ -25,6 +25,9 @@ from camoufox.async_api import AsyncNewBrowser
 MAX_PAGES = int(os.environ.get("MAX_CONCURRENT_PAGES", "5"))
 FP_OS = os.environ.get("FP_OS", "windows")
 RECYCLE_AFTER = int(os.environ.get("RECYCLE_AFTER", "300"))
+# Also recycle when the container's memory passes this share of its limit (0 = off). Firefox grows under constant load.
+RECYCLE_MEM_FRACTION = float(os.environ.get("RECYCLE_MEM_FRACTION", "0.6"))
+RETIRE_GRACE_S = int(os.environ.get("RETIRE_GRACE_S", "240"))   # an old browser is closed after this even if pages hang
 BLOCK_MEDIA = os.environ.get("BLOCK_MEDIA", "true").lower() == "true"
 ALLOW_UA = os.environ.get("ALLOW_UA_OVERRIDE", "false").lower() == "true"
 PERSIST = os.environ.get("PERSIST_PROFILES", "true").lower() == "true"
@@ -39,7 +42,10 @@ CHALLENGE_RE = re.compile(r"just a moment|checking your browser|verifying you ar
 try: VERSION = open("/app/camoufox-version.txt").read().strip().replace("\n", " ")[:200]
 except Exception: VERSION = "unknown"
 
-state = {"pw": None, "browser": None, "contexts": 0, "lock": asyncio.Lock(), "active": 0, "started": time.time()}
+state = {"pw": None, "browser": None, "gen": 0, "contexts": 0, "lock": asyncio.Lock(), "active": 0, "started": time.time(),
+         "by_gen": {}, "retired": {}, "mem_checked": 0.0, "mem_over": False}
+# Recycling never waits for the browser to go idle (under load it never does): a new browser takes new pages and
+# the old one is "retired", closed as soon as its last page finishes (or after RETIRE_GRACE_S).
 COUNTERS = {}   # since start; exposed in /health for the front door's stats
 def count(k, n=1): COUNTERS[k] = COUNTERS.get(k, 0) + n
 sem = asyncio.Semaphore(MAX_PAGES)
@@ -47,20 +53,65 @@ sem = asyncio.Semaphore(MAX_PAGES)
 def log(**kw):
     print(json.dumps({"ts": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "svc": "stealth-browser", **kw}), flush=True)
 
+def mem_over():
+    """Container memory (cgroup v2, minus reclaimable file cache, as docker stats counts it) above the threshold."""
+    if RECYCLE_MEM_FRACTION <= 0: return False
+    now = time.time()
+    if now - state["mem_checked"] < 10: return state["mem_over"]
+    state["mem_checked"] = now
+    try:
+        lim = open("/sys/fs/cgroup/memory.max").read().strip()
+        if lim == "max": return False
+        cur = int(open("/sys/fs/cgroup/memory.current").read())
+        stat = dict(l.split() for l in open("/sys/fs/cgroup/memory.stat"))
+        used = cur - int(stat.get("inactive_file", 0))
+        state["mem_over"] = used > RECYCLE_MEM_FRACTION * int(lim)
+        state["mem_gib"] = round(used / 2**30, 2)
+    except Exception: state["mem_over"] = False
+    return state["mem_over"]
+
+async def close_browser(gen, b, why):
+    state["retired"].pop(gen, None); state["by_gen"].pop(gen, None)
+    try: await b.close()
+    except Exception: pass
+    log(event="browser_closed", gen=gen, reason=why)
+
 async def get_browser():
+    """Return (browser, generation) for a new page; retire and replace the browser when it is due."""
     async with state["lock"]:
-        b = state["browser"]
-        if b and b.is_connected() and (state["contexts"] < RECYCLE_AFTER or state["active"] > 0):
-            return b
-        if b:
-            try: await b.close()
-            except Exception: pass
+        b, gen = state["browser"], state["gen"]
+        if b and b.is_connected():
+            # Memory counts browsers still draining, so only judge it once they are gone (else: a cascade of launches).
+            due = "contexts" if state["contexts"] >= RECYCLE_AFTER else ("memory" if not state["retired"] and mem_over() else None)
+            if not due: return b, gen
+            if state["by_gen"].get(gen, 0) > 0:
+                state["retired"][gen] = (b, time.time())
+                log(event="browser_retired", gen=gen, reason=due, active=state["by_gen"].get(gen, 0), mem_gib=state.get("mem_gib"))
+            else:
+                await close_browser(gen, b, due)
+            count("browser_recycles_" + due)
+        elif b:
+            await close_browser(gen, b, "disconnected")
         if not state["pw"]: state["pw"] = await async_playwright().start()
         state["browser"] = await AsyncNewBrowser(state["pw"], headless="virtual", os=FP_OS, geoip=True, humanize=True,
                                                  block_webrtc=True, i_know_what_im_doing=True)
-        state["contexts"] = 0
-        log(event="browser_launched", os=FP_OS, version=VERSION); count("browser_launches")
-        return state["browser"]
+        state["gen"] += 1; state["contexts"] = 0; state["mem_over"] = False; state["mem_checked"] = time.time()
+        log(event="browser_launched", gen=state["gen"], os=FP_OS, version=VERSION); count("browser_launches")
+        return state["browser"], state["gen"]
+
+async def page_done(gen):
+    if gen not in state["by_gen"]: return   # its browser was already force-closed
+    state["by_gen"][gen] -= 1
+    if gen in state["retired"] and state["by_gen"][gen] <= 0:
+        await close_browser(gen, state["retired"][gen][0], "drained")
+
+async def reaper():
+    """Close retired browsers whose pages hang past RETIRE_GRACE_S."""
+    while True:
+        await asyncio.sleep(30)
+        for gen, (b, t) in list(state["retired"].items()):
+            if time.time() - t > RETIRE_GRACE_S:
+                await close_browser(gen, b, "grace_expired"); count("browser_force_closed")
 
 def site_key(url):
     e = EXTRACT(url); return (e.top_domain_under_public_suffix if hasattr(e, "top_domain_under_public_suffix") else e.registered_domain) or (urllib.parse.urlsplit(url).hostname or "unknown")
@@ -69,7 +120,13 @@ def profile_path(url):
     return os.path.join(PROFILE_DIR, re.sub(r"[^a-z0-9.-]", "_", site_key(url).lower()) + ".json")
 
 async def new_context(url, skip_tls, headers, block_media):
-    b = await get_browser()
+    b, gen = await get_browser()
+    state["by_gen"][gen] = state["by_gen"].get(gen, 0) + 1
+    try: return await _new_context(b, gen, url, skip_tls, headers, block_media)
+    except Exception:
+        await page_done(gen); raise
+
+async def _new_context(b, gen, url, skip_tls, headers, block_media):
     kw = {"ignore_https_errors": bool(skip_tls)}
     pp = profile_path(url)
     if PERSIST and os.path.exists(pp): kw["storage_state"] = pp
@@ -82,7 +139,7 @@ async def new_context(url, skip_tls, headers, block_media):
             if r.request.resource_type in ("media", "font"): await r.abort()
             else: await r.continue_()
         await ctx.route("**/*", route)
-    return ctx, pp
+    return ctx, pp, gen
 
 async def smart_wait(page, wait_after_load, deadline):
     rem = lambda: max(0, int((deadline - time.time()) * 1000))
@@ -135,9 +192,9 @@ async def load(url, timeout_ms, wait_after_load=0, headers=None, check_selector=
     deadline = time.time() + (timeout_ms or 60000) / 1000 - 1
     async with sem:
         state["active"] += 1
-        ctx = None
+        ctx = None; gen = None
         try:
-            ctx, pp = await new_context(url, skip_tls, headers, block_media and not screenshot)
+            ctx, pp, gen = await new_context(url, skip_tls, headers, block_media and not screenshot)
             page = await ctx.new_page()
             last_doc = []
             page.on("response", lambda r: last_doc.append(r) if r.request.is_navigation_request() and r.frame == page.main_frame else None)
@@ -182,6 +239,7 @@ async def load(url, timeout_ms, wait_after_load=0, headers=None, check_selector=
             if ctx:
                 try: await ctx.close()
                 except Exception: pass
+            if gen is not None: await page_done(gen)
 
 async def fallback(body):
     async with ClientSession(timeout=ClientTimeout(total=(body.get("timeout") or 60000) / 1000 + 5)) as s:
@@ -228,9 +286,11 @@ async def h_health(req):
     ok = state["browser"] is not None and state["browser"].is_connected()
     return web.json_response({"status": "healthy" if ok or state["contexts"] == 0 else "degraded", "engine": "camoufox", "version": VERSION,
                               "fingerprintOs": FP_OS, "activePages": state["active"], "maxConcurrentPages": MAX_PAGES,
-                              "browserAgeContexts": state["contexts"], "uptimeS": int(time.time() - state["started"]), "counters": COUNTERS})
+                              "browserAgeContexts": state["contexts"], "browserGeneration": state["gen"],
+                              "retiredBrowsers": len(state["retired"]), "memGiB": state.get("mem_gib"), "uptimeS": int(time.time() - state["started"]), "counters": COUNTERS})
 
 async def on_start(app):
+    app["reaper"] = asyncio.create_task(reaper())
     try: await get_browser()
     except Exception as e: log(event="launch_error", error=str(e)[:300])
 

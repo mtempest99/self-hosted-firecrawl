@@ -34,7 +34,7 @@ def classify_scrape(st, d):
     return "ok", f"{len(text)} chars"
 
 def run_scrape(item):
-    t = time.time(); st, d = post("/v2/scrape", {"url": item["url"], "formats": ["markdown"], "onlyMainContent": True, "timeout": 90000})
+    t = time.time(); st, d = post("/v2/scrape", {"url": item["url"], "formats": ["markdown"], "onlyMainContent": True, "timeout": 90000, "maxAge": 0})
     res, note = classify_scrape(st, d)
     return {"kind": "scrape", "class": item["class"], "url": item["url"], "result": res, "note": note, "secs": round(time.time() - t, 1),
             "chars": len(((d.get("data") or {}).get("markdown") or "")), "reason": (d.get("failureReason") or (d.get("data") or {}).get("failureReason"))}

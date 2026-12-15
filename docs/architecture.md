@@ -53,7 +53,10 @@ browser-service contract, so Firecrawl uses it via `PLAYWRIGHT_MICROSERVICE_URL`
 - cookies kept per registrable domain, so repeat visits look like a returning visitor;
 - smart waits: DOM ready, network idle (up to 5 s), text stable (up to 6 s), up to 15 s for challenge pages;
 - the status reported is the last main document's, so a challenge that clears reports the real page;
-- media and fonts blocked; 5 pages at once, 4 cores, 10 GB memory limit;
+- media and fonts blocked; 5 pages at once, 4 cores, 10 GB memory limit by default (8 pages, 6 cores, 14 GB on
+  12 vCPU / 32 GB);
+- **recycled without interruption**: every 200 pages, or when memory passes 60% of its limit, a fresh browser takes
+  new pages and the old one closes as soon as its last page finishes;
 - falls back to Chromium only when Camoufox itself errors, not on a site's own network errors.
 
 ## Networks
@@ -67,6 +70,9 @@ browser-service contract, so Firecrawl uses it via `PLAYWRIGHT_MICROSERVICE_URL`
 
 ## Sizing
 
-8 vCPU, 24 GB RAM, 160 GB disk. Under load it uses about 7 GB RAM (more when Firefox grows; the watchdog restarts it
-at 8 GB) and about 46 GB disk. 16 GB / 100 GB works with fewer workers and browser pages (`NUQ_WORKER_COUNT`,
-`STEALTH_MAX_PAGES` in `.env`).
+8 vCPU, 24 GB RAM, 160 GB disk to start; about 46 GB of disk is used. Settings for 12 vCPU / 32 GB and for 16 GB
+are in `.env.example`.
+
+Measured with the benchmark at 12 requests at once: going from 8 vCPU / 5 pages to 12 vCPU / 8 pages cut the run
+time by 17% (median page 25 s → 21 s). Below about 9 requests at once the extra capacity changes little: pages
+spend their time waiting on websites, not on the server.

@@ -129,7 +129,7 @@ services:
       timeout: 10s
       retries: 5
       start_period: 120s
-    cpus: 4.0
+    cpus: ${API_CPUS:-4.0}
     mem_limit: 8g
     memswap_limit: 8g
     logging: *logging
@@ -141,14 +141,15 @@ services:
     environment:
       MAX_CONCURRENT_PAGES: ${STEALTH_MAX_PAGES:-5}
       FP_OS: ${STEALTH_FP_OS:-windows}
-      RECYCLE_AFTER: "300"
+      RECYCLE_AFTER: ${STEALTH_RECYCLE_AFTER:-300}
+      RECYCLE_MEM_FRACTION: ${STEALTH_RECYCLE_MEM_FRACTION:-0.6}
       BLOCK_MEDIA: "true"
       PERSIST_PROFILES: "true"
       FALLBACK_URL: http://playwright-service:3000/scrape
     volumes:
       - stealth-profiles:/data/profiles
     networks: [backend]
-    cpuset: "${STEALTH_CPUSET:-0-3}"      # 4 cores: lower resource use and a more ordinary hardwareConcurrency
+    cpuset: "${STEALTH_CPUSET:-0-3}"      # e.g. 0-3 on 8 vCPU, 0-5 on 12
     shm_size: 2g
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request;urllib.request.urlopen(\"http://127.0.0.1:3000/health\",timeout=4)"]
@@ -156,8 +157,8 @@ services:
       timeout: 5s
       retries: 3
       start_period: 60s
-    mem_limit: 10g
-    memswap_limit: 10g
+    mem_limit: ${STEALTH_MEM_LIMIT:-10g}
+    memswap_limit: ${STEALTH_MEM_LIMIT:-10g}
     logging: *logging
 
   playwright-service:

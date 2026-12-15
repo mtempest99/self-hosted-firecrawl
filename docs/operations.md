@@ -41,13 +41,14 @@ Docker restarts crashed containers, but not a browser that hangs while still ans
 constant load Firefox's memory grows until the kernel kills it at the container limit, and pages in progress then wait
 forever. The watchdog restarts the stealth browser when:
 - all page slots are busy (or `/health` is unreachable) and no scrape has finished for 10 minutes, or
-- its memory passes 8 GiB.
+- its memory passes 85% of its limit. The browser normally replaces itself at 60% without interrupting anything,
+  so this is only a backstop.
 
 It restarts at most once per 30 minutes, logs to `/var/log/firecrawl/autoheal.log`, and the smoke test checks it is
 running. Test it without restarting anything:
 
 ```sh
-sudo WATCHDOG_DRY_RUN=1 WATCHDOG_FAKE_MEM_GIB=9 python3 bin/browser-watchdog.py
+sudo WATCHDOG_DRY_RUN=1 WATCHDOG_FAKE_MEM_GIB=13 python3 bin/browser-watchdog.py
 ```
 
 ## Backups

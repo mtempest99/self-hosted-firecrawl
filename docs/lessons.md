@@ -16,6 +16,9 @@ Things that cost us time, so they don't cost you any.
   Camoufox alone took success from 44% to 79%.
 - Firefox's memory grows under constant load until the kernel kills it at the container limit, leaving pages that
   wait forever while `/health` still answers. Docker doesn't restart a hung container; the watchdog does.
+- "Recycle the browser when it's idle" never happens under load. Ours went 1,253 pages past its recycle point. Start
+  a fresh browser for new pages instead, and close the old one when its last page finishes. Judge memory only once
+  the old browser is gone, or its memory triggers another recycle straight away.
 - `camoufox fetch` fails on file permissions when run as a non-root user; chown the fingerprint package in the
   Dockerfile.
 - Report the status of the *last* main document. A 403 challenge that clears into real content is a 200.
