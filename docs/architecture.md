@@ -41,6 +41,8 @@ clients ──443──> gateway (nginx: TLS + per-client keys)
 | `ignoreRobotsTxt` needs an enterprise flag, so **crawl** obeys robots.txt | Scrape and batch scrape don't check it; use map + batch scrape for pages a crawl skips |
 | Strict request validation rejects fields newer clients send | The front door drops unknown top-level fields and retries once |
 | Search returns an empty success when providers fail | The front door returns HTTP 503 `search_providers_empty` with per-provider status |
+| Search ignores `tbs` (date filter) with a SearXNG backend | The front door passes the start date to the bridge, which applies it (see `search.md`) |
+| PDFs without `.pdf` in the URL come back as raw bytes from the browser service | The browser spots them by content type and hands them to Firecrawl's own parsers |
 | The stock browser leaks "HeadlessChrome" | Camoufox replaces it as the browser service |
 
 ## The stealth browser
@@ -57,6 +59,9 @@ browser-service contract, so Firecrawl uses it via `PLAYWRIGHT_MICROSERVICE_URL`
   12 vCPU / 32 GB);
 - **recycled without interruption**: every 200 pages, or when memory passes 60% of its limit, a fresh browser takes
   new pages and the old one closes as soon as its last page finishes;
+- **hard time limits**: many browser calls have no timeout, so a frozen page could hold its slot forever. Each page is
+  stopped 15 s after its own timeout, three such stops replace the browser, and a request that couldn't get a page
+  before its timeout is dropped instead of loaded for a caller who has gone;
 - falls back to Chromium only when Camoufox itself errors, not on a site's own network errors.
 
 ## Networks

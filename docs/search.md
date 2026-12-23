@@ -13,6 +13,9 @@ Firecrawl's search calls a SearXNG-compatible endpoint. Ours is the **bridge**, 
   the next one answers. An empty result also falls through, because one Ollama failure mode returns success with no
   results when the quota is gone.
 - Results are cached for 24 hours.
+- **Date filter** (`tbs`: `qdr:d`, `qdr:w`, `qdr:m3`, `cdr:1,cd_min:12/01/2026`): applied by Parallel (exact start date)
+  and SearXNG (rounded up to day, week, month or year). Ollama can't filter by date, so it is skipped. End dates are
+  ignored.
 
 ## Blind quality test
 

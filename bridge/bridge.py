@@ -16,6 +16,7 @@ Endpoints (private Docker network "llm" only; no host port):
 * /healthz         liveness.
 Logs: JSON lines to stderr and to $LOG_FILE (default /var/log/firecrawl/bridge.jsonl). Keys are never logged.
 """
+import calendar
 import json, os, re, sys, threading, time, urllib.error, urllib.parse, urllib.request
 from collections import OrderedDict
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -200,8 +201,11 @@ def search_ollama(q, page):
             time.sleep(2); continue
         raise ProviderError(f"HTTP {st}: {msg}")
 
-def search_searxng(q, page, qs):
+def search_searxng(q, page, qs, after=None):
     params = {"q": q, "format": "json", "pageno": page}
+    if after:   # SearXNG only knows whole ranges: use the smallest one that covers the date
+        age = (time.time() - calendar.timegm(time.strptime(after, "%Y-%m-%d"))) / 86400
+        params["time_range"] = "day" if age <= 1 else "week" if age <= 8 else "month" if age <= 32 else "year"
     for k in ("language", "categories"):
         if qs.get(k, [""])[0]: params[k] = qs[k][0]
     with urllib.request.urlopen(SEARXNG + "/search?" + urllib.parse.urlencode(params), timeout=20) as r:
@@ -216,9 +220,10 @@ def parallel_key():
         with open(PARALLEL_KEY_FILE) as f: return f.read().strip()
     except OSError: return ""
 
-def search_parallel(q, page):
+def search_parallel(q, page, after=None):
     if page > 1: return []
     body = {"objective": q, "search_queries": [q[:200]], "mode": PARALLEL_MODE, "advanced_settings": {"max_results": 10}}
+    if after: body["advanced_settings"]["source_policy"] = {"after_date": after}
     for attempt in range(2):
         req = urllib.request.Request(PARALLEL + "/v1/search", data=json.dumps(body).encode(), method="POST",
                                      headers={"x-api-key": parallel_key(), "Content-Type": "application/json"})
@@ -240,7 +245,10 @@ class ProviderError(Exception):
 
 def handle_search(qs):
     q = qs.get("q", [""])[0]; page = int(qs.get("pageno", ["1"])[0] or 1)
-    ck = json.dumps([q.strip().lower(), page, qs.get("language", [""])[0], qs.get("categories", [""])[0]])
+    m = re.search(r"\s*\bfcafter:(\d{4}-\d{2}-\d{2})\b", q)   # date filter added by the front door (from tbs)
+    after = m.group(1) if m else None
+    if m: q = (q[:m.start()] + q[m.end():]).strip()
+    ck = json.dumps([q.strip().lower(), after, page, qs.get("language", [""])[0], qs.get("categories", [""])[0]])
     hit = SCACHE.get(ck)
     if hit is not None:
         log("search", provider=hit["provider"], page=page, results=len(hit["results"]), cache=True)
@@ -252,6 +260,8 @@ def handle_search(qs):
         if not p: continue
         if not p.available():
             attempts.append({"provider": name, "skipped": f"cooldown {int(p.open_until - time.time())}s"}); continue
+        if name == "ollama" and after:   # it can't filter by date, and unfiltered results would look filtered
+            attempts.append({"provider": name, "skipped": "no date filter"}); continue
         if name == "parallel":
             if page > 1: continue
             if not parallel_key():
@@ -261,8 +271,8 @@ def handle_search(qs):
                 attempts.append({"provider": name, "skipped": "monthly budget used"}); stat_search(name, "budget"); continue
         t = time.time()
         try:
-            res = (search_parallel(q, page) if name == "parallel" else search_ollama(q, page) if name == "ollama"
-                   else search_searxng(q, page, qs))
+            res = (search_parallel(q, page, after) if name == "parallel" else search_ollama(q, page) if name == "ollama"
+                   else search_searxng(q, page, qs, after))
             p.ok(empty=not res)
             if page == 1: stat_search(name, "ok" if res else "empty", len(res))
             attempts.append({"provider": name, "results": len(res), "secs": round(time.time() - t, 2)})

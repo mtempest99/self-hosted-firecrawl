@@ -25,9 +25,16 @@ Each run's result, with the version changes, goes to `/var/log/firecrawl/update-
 ## Candidate lane
 
 `bin/candidate-test.sh` (Wednesdays) starts the newest official Firecrawl build that is at least 3 days old in an
-isolated side stack, with its own networks and CPU cores, runs the benchmark against it, writes a comparison to
-`bench/candidate-latest.txt`, and tears it down. It **never switches production**. Adopt a candidate only when it
+isolated side stack, with its own networks and CPU cores, benchmarks it and the current stack at the same time (in
+opposite page order), writes the comparison to `bench/candidate-latest.txt`, and tears it down. If the side stack won't
+start, the report says which service failed and shows its last log lines. It **never switches production**. Adopt a candidate only when it
 benchmarks better on your own URLs.
+
+`--stealth-image <image>` tests a different browser image instead, for example a newer Camoufox.
+
+## Logs
+
+`/var/log/firecrawl` rotates daily and keeps 14 days (`/etc/logrotate.d/firecrawl`).
 
 ## Auto-heal and the browser watchdog
 

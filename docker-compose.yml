@@ -124,7 +124,7 @@ services:
     command: node dist/src/harness.js --start-docker
     networks: [backend, llm]
     healthcheck:
-      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3002/v0/health/liveness').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      test: ["CMD", "node", "-e", "const u=p=>fetch('http://127.0.0.1:3002'+p).then(r=>r.ok);u('/v0/health/liveness').then(k=>k||u('/health/liveness')).then(k=>process.exit(k?0:1)).catch(()=>process.exit(1))"]
       interval: 30s
       timeout: 10s
       retries: 5

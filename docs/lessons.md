@@ -56,3 +56,12 @@ Things that cost us time, so they don't cost you any.
 - Same-day image tags collide in an updater; include minutes in the build stamp.
 - Don't install a release the day it ships. Wait 7 days, check the stack is healthy *before* changing it, and retry a
   failed smoke test once before rolling back.
+- An unattended job that hides its errors can fail for weeks unnoticed: on failure, print which service and its last log
+  lines. Ours was only a moved health check (`/v0/health/liveness` became `/health/liveness` in newer builds).
+- Compare two versions at the same time. Sites change, so last month's benchmark is not a baseline.
+
+## Browser service
+
+- Put a hard limit around the whole page load, including closing it. Per-call timeouts miss the calls that have none.
+- Drop work whose caller has given up. Otherwise a backlog feeds itself: every page finishes minutes late, for nobody.
+- Write shared cookie files to a temporary file and rename. Two pages saving at once corrupt them.

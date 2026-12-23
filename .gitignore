@@ -6,7 +6,7 @@ secrets/
 tls/
 backups/
 src/
-candidate/.env
+candidate/
 *.bak-*
 *.pre-*
 __pycache__/

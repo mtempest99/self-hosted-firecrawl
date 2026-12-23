@@ -5,6 +5,7 @@ Writes /opt/firecrawl/bench/results/<UTC>-<label>.jsonl and prints a summary tab
 import json, ssl, sys, time, urllib.request, urllib.error, concurrent.futures as cf, collections, argparse, os, re
 ap = argparse.ArgumentParser(); ap.add_argument("label"); ap.add_argument("--concurrency", type=int, default=2)
 ap.add_argument("--search", type=int, default=20); ap.add_argument("--limit", type=int, default=0)
+ap.add_argument("--reverse", action="store_true", help="go through the pages in reverse order")
 ap.add_argument("--base", default="https://" + os.environ.get("FC_HOST", "127.0.0.1")); ap.add_argument("--out", default="/opt/firecrawl/bench/results"); a = ap.parse_args()
 import subprocess
 KEY = subprocess.run(["/opt/firecrawl/bin/fc-key", "show", "smoke-test"], capture_output=True, text=True).stdout.strip() or "none"
@@ -46,6 +47,7 @@ def run_search(item):
             "n": n, "secs": round(time.time() - t, 1), "status": st}
 
 items = B["scrape"][: a.limit or None]
+if a.reverse: items = items[::-1]
 srch = [s for s in B["search"]][: a.search]
 os.makedirs(a.out, exist_ok=True)
 out = f"{a.out}/{time.strftime('%Y%m%dT%H%M%SZ', time.gmtime())}-{a.label}.jsonl"

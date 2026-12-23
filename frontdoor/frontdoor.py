@@ -520,6 +520,16 @@ def sanitize_search(body):
     if isinstance(b.get("scrapeOptions"), dict): b["scrapeOptions"].pop("maxChars", None)
     return b, dropped
 
+def tbs_after(tbs):
+    """Google-style date filter -> earliest date (YYYY-MM-DD), or None. qdr:h|d|w|m|y with an optional count, or cdr with cd_min."""
+    m = re.search(r"qdr:([hdwmy])(\d*)", str(tbs or ""))
+    if m:
+        days = {"h": 1 / 24, "d": 1, "w": 7, "m": 31, "y": 366}[m.group(1)] * min(int(m.group(2) or 1), 1000)
+        return time.strftime("%Y-%m-%d", time.gmtime(time.time() - days * 86400))
+    m = re.search(r"cd_min:(\d{1,2})/(\d{1,2})/(\d{4})", str(tbs or ""))
+    if m and 1 <= int(m.group(1)) <= 12 and 1 <= int(m.group(2)) <= 31: return f"{m.group(3)}-{int(m.group(1)):02d}-{int(m.group(2)):02d}"
+    return None
+
 def providers_status():
     st, raw, _ = http("GET", BRIDGE + "/health/providers", timeout=5)
     return jload(raw) if st == 200 else {"bridge": f"HTTP {st}"}
@@ -528,7 +538,11 @@ def do_search(path, body):
     t0 = now()
     if path.startswith("/v2/"): body, dropped = sanitize_search(body)
     else: dropped = []
-    st, raw, d = fc_post(path, body)
+    # Firecrawl drops tbs before it calls the bridge, so the date travels inside the query; the bridge removes it again.
+    after = tbs_after(body.get("tbs"))
+    fc_body = {**body, "query": f"{body.get('query') or ''} fcafter:{after}"} if after else body
+    st, raw, d = fc_post(path, fc_body)
+    if after and isinstance(d, dict): d["frontdoor"] = {**(d.get("frontdoor") or {}), "dateFilter": {"after": after}}
     n = 0
     if isinstance(d, dict) and d.get("success"):
         data = d.get("data")
@@ -542,7 +556,7 @@ def do_search(path, body):
             st = 503
     elif isinstance(d, dict):
         d["failureReason"] = failure_reason(st, d)
-    log({"event": "search", "query": (body.get("query") or "")[:200], "results": n, "status": st, "dropped": dropped, "secs": round(now() - t0, 2), "agent": cur_agent()})
+    log({"event": "search", "query": (body.get("query") or "")[:200], "results": n, "status": st, "dropped": dropped, "after": after, "secs": round(now() - t0, 2), "agent": cur_agent()})
     so = body.get("scrapeOptions") if isinstance(body.get("scrapeOptions"), dict) else None
     cr = (math.ceil(n / 10) * CREDITS["search_per_10"] + (n * CREDITS["scrape"] if so and so.get("formats") else 0)) if n else 0
     stat("search", "ok" if n else ("empty" if st == 503 else "error"), (d or {}).get("failureReason") or "", n=1, chars=n, secs=now() - t0, credits=cr,
@@ -645,7 +659,9 @@ def stats_json():
 # ---------------------------------------------------------------- health + status page
 def health():
     out = {"api": None, "browsers": {}, "containers": {}, "providers": providers_status()}
-    st, _, _ = http("GET", FC + "/v0/health/liveness", timeout=5); out["api"] = "ok" if st == 200 else f"HTTP {st}"
+    st, _, _ = http("GET", FC + "/v0/health/liveness", timeout=5)
+    if st == 404: st, _, _ = http("GET", FC + "/health/liveness", timeout=5)   # newer Firecrawl builds moved it
+    out["api"] = "ok" if st == 200 else f"HTTP {st}"
     try:
         hf = json.load(open(HEALTH_FILE))
         out["browsers"] = hf.get("browsers", {}); out["containers"] = hf.get("containers", {}); out["checked"] = hf.get("ts")

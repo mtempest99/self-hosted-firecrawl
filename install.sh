@@ -19,7 +19,7 @@ rand(){ head -c 48 /dev/urandom | base64 | tr -dc 'A-Za-z0-9' | head -c "${1:-32
 if [ "$NO_HOST" = 0 ]; then
   step "Packages"
   apt-get update -qq
-  DEBIAN_FRONTEND=noninteractive apt-get install -y -qq docker.io docker-compose-v2 docker-buildx jq git curl openssl python3 iptables unattended-upgrades >/dev/null
+  DEBIAN_FRONTEND=noninteractive apt-get install -y -qq docker.io docker-compose-v2 docker-buildx jq git curl openssl python3 iptables logrotate unattended-upgrades >/dev/null
   systemctl enable --now docker >/dev/null
 
   step "Host tuning, Docker logging, egress firewall hook, log rotation"

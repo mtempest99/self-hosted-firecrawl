@@ -17,6 +17,7 @@ Behaviour:
 """
 import asyncio, base64, json, os, re, time, urllib.parse
 from aiohttp import web, ClientSession, ClientTimeout
+import uuid
 import tldextract
 from markdownify import markdownify
 from playwright.async_api import async_playwright
@@ -27,6 +28,11 @@ FP_OS = os.environ.get("FP_OS", "windows")
 RECYCLE_AFTER = int(os.environ.get("RECYCLE_AFTER", "300"))
 # Also recycle when the container's memory passes this share of its limit (0 = off). Firefox grows under constant load.
 RECYCLE_MEM_FRACTION = float(os.environ.get("RECYCLE_MEM_FRACTION", "0.6"))
+PAGE_GRACE_S = int(os.environ.get("PAGE_GRACE_S", "15"))   # hard stop this long after a request's own timeout
+CLOSE_TIMEOUT_S = int(os.environ.get("CLOSE_TIMEOUT_S", "15"))   # closing a page or browser can hang too
+HARD_TIMEOUTS_TO_RECYCLE = int(os.environ.get("HARD_TIMEOUTS_TO_RECYCLE", "3"))
+DOCUMENT_RE = re.compile(r"application/(pdf|msword|rtf|vnd\.openxmlformats|vnd\.ms-excel|vnd\.oasis\.opendocument)|text/rtf", re.I)
+class DocumentResponse(Exception): """A PDF or Office file: left to Firecrawl's own parsers."""
 RETIRE_GRACE_S = int(os.environ.get("RETIRE_GRACE_S", "240"))   # an old browser is closed after this even if pages hang
 BLOCK_MEDIA = os.environ.get("BLOCK_MEDIA", "true").lower() == "true"
 ALLOW_UA = os.environ.get("ALLOW_UA_OVERRIDE", "false").lower() == "true"
@@ -43,7 +49,7 @@ try: VERSION = open("/app/camoufox-version.txt").read().strip().replace("\n", " 
 except Exception: VERSION = "unknown"
 
 state = {"pw": None, "browser": None, "gen": 0, "contexts": 0, "lock": asyncio.Lock(), "active": 0, "started": time.time(),
-         "by_gen": {}, "retired": {}, "mem_checked": 0.0, "mem_over": False}
+         "by_gen": {}, "retired": {}, "mem_checked": 0.0, "mem_over": False, "hard_timeouts": 0}
 # Recycling never waits for the browser to go idle (under load it never does): a new browser takes new pages and
 # the old one is "retired", closed as soon as its last page finishes (or after RETIRE_GRACE_S).
 COUNTERS = {}   # since start; exposed in /health for the front door's stats
@@ -72,11 +78,16 @@ def mem_over():
 
 async def close_browser(gen, b, why):
     state["retired"].pop(gen, None); state["by_gen"].pop(gen, None)
-    try: await b.close()
-    except Exception: pass
+    try: await asyncio.wait_for(b.close(), CLOSE_TIMEOUT_S)
+    except Exception as e:
+        log(event="browser_close_failed", gen=gen, error=type(e).__name__); count("browser_close_failed")
     log(event="browser_closed", gen=gen, reason=why)
 
 async def get_browser():
+    # Shielded: a page that hits its time limit during a launch must not abandon a half-started browser.
+    return await asyncio.shield(asyncio.ensure_future(_get_browser()))
+
+async def _get_browser():
     """Return (browser, generation) for a new page; retire and replace the browser when it is due."""
     async with state["lock"]:
         b, gen = state["browser"], state["gen"]
@@ -93,8 +104,9 @@ async def get_browser():
         elif b:
             await close_browser(gen, b, "disconnected")
         if not state["pw"]: state["pw"] = await async_playwright().start()
-        state["browser"] = await AsyncNewBrowser(state["pw"], headless="virtual", os=FP_OS, geoip=True, humanize=True,
-                                                 block_webrtc=True, i_know_what_im_doing=True)
+        state["browser"] = await asyncio.wait_for(AsyncNewBrowser(state["pw"], headless="virtual", os=FP_OS, geoip=True, humanize=True,
+                                                                  block_webrtc=True, i_know_what_im_doing=True), 90)
+        state["hard_timeouts"] = 0
         state["gen"] += 1; state["contexts"] = 0; state["mem_over"] = False; state["mem_checked"] = time.time()
         log(event="browser_launched", gen=state["gen"], os=FP_OS, version=VERSION); count("browser_launches")
         return state["browser"], state["gen"]
@@ -119,17 +131,38 @@ def site_key(url):
 def profile_path(url):
     return os.path.join(PROFILE_DIR, re.sub(r"[^a-z0-9.-]", "_", site_key(url).lower()) + ".json")
 
+def load_profile(pp):
+    """Saved cookies for a site, or None. A damaged file is removed rather than failing every later visit."""
+    try:
+        with open(pp) as f: return json.load(f)
+    except FileNotFoundError: return None
+    except Exception:
+        count("profile_damaged")
+        try: os.unlink(pp)
+        except OSError: pass
+        return None
+
+def save_profile(pp, data):
+    """Write to a temporary file, then rename: another page may be reading this site's cookies."""
+    tmp = f"{pp}.{uuid.uuid4().hex}.tmp"
+    try:
+        with open(tmp, "w") as f: json.dump(data, f)
+        os.replace(tmp, pp)
+    finally:
+        if os.path.exists(tmp): os.unlink(tmp)
+
 async def new_context(url, skip_tls, headers, block_media):
     b, gen = await get_browser()
     state["by_gen"][gen] = state["by_gen"].get(gen, 0) + 1
     try: return await _new_context(b, gen, url, skip_tls, headers, block_media)
-    except Exception:
+    except BaseException:
         await page_done(gen); raise
 
 async def _new_context(b, gen, url, skip_tls, headers, block_media):
     kw = {"ignore_https_errors": bool(skip_tls)}
     pp = profile_path(url)
-    if PERSIST and os.path.exists(pp): kw["storage_state"] = pp
+    saved = load_profile(pp) if PERSIST else None
+    if saved: kw["storage_state"] = saved
     ctx = await b.new_context(**kw)
     state["contexts"] += 1
     extra = {k: v for k, v in (headers or {}).items() if k.lower() != "user-agent" or ALLOW_UA}
@@ -188,58 +221,78 @@ async def run_actions(page, actions, deadline):
             out.append({"type": t, "ok": False, "error": str(e)[:200]})
     return out
 
-async def load(url, timeout_ms, wait_after_load=0, headers=None, check_selector=None, skip_tls=False, actions=None, screenshot=False, full_page=False, block_media=BLOCK_MEDIA):
+async def load(url, timeout_ms, *args, **kw):
+    """One page with a hard time limit. Several browser calls have no timeout of their own, so a frozen page could
+    otherwise hold its slot forever (2026-12-22: all 8 slots, for 11 minutes)."""
     deadline = time.time() + (timeout_ms or 60000) / 1000 - 1
-    async with sem:
-        state["active"] += 1
-        ctx = None; gen = None
-        try:
-            ctx, pp, gen = await new_context(url, skip_tls, headers, block_media and not screenshot)
-            page = await ctx.new_page()
-            last_doc = []
-            page.on("response", lambda r: last_doc.append(r) if r.request.is_navigation_request() and r.frame == page.main_frame else None)
-            resp = await page.goto(url, wait_until="domcontentloaded", timeout=max(5000, int((deadline - time.time()) * 1000)))
-            status = resp.status if resp else 0
-            ctype = (resp.headers.get("content-type", "") if resp else "") or ""
-            if ctype and not re.search(r"html|xml", ctype) and resp:
-                raw = await resp.body()
-                m = re.search(r"charset=([\w-]+)", ctype)
-                try: body = raw.decode(m.group(1) if m else "utf-8", errors="replace")
-                except LookupError: body = raw.decode("utf-8", errors="replace")
-                return {"content": body, "pageStatusCode": status, "contentType": ctype}
-            await smart_wait(page, wait_after_load, deadline)
-            if check_selector:
-                try: await page.wait_for_selector(check_selector, timeout=max(1000, int((deadline - time.time()) * 1000)))
-                except Exception: pass
-            # A bot challenge often answers 403/503 first, then reloads the real page: report the final document's status.
-            if last_doc and last_doc[-1] is not resp:
-                try: status = last_doc[-1].status
-                except Exception: pass
-            if status in (403, 429, 503) and SOFT_BLOCK_OVERRIDE:
-                try:
-                    title = (await page.title()) or ""
-                    text_n = await page.evaluate("() => (document.body && document.body.innerText || '').length")
-                    if text_n > 1500 and not CHALLENGE_RE.search(title) and not re.search(r"access denied|forbidden|blocked|captcha|not authorized|unusual traffic", title, re.I):
-                        log(event="soft_block_override", host=urllib.parse.urlsplit(url).hostname, original_status=status, text=text_n); count("soft_block_overrides")
-                        status = 200
-                except Exception: pass
-            act = await run_actions(page, actions, deadline) if actions else None
-            if actions: await page.wait_for_timeout(500)
-            html = await page.content()
-            out = {"content": html, "pageStatusCode": status, "contentType": ctype or "text/html", "url": page.url, "title": await page.title()}
-            if screenshot:
-                out["screenshot"] = "data:image/png;base64," + base64.b64encode(await page.screenshot(full_page=full_page)).decode()
-            if act is not None: out["actions"] = act
-            if PERSIST and status and status < 400:
-                try: await ctx.storage_state(path=pp)
-                except Exception: pass
-            return out
-        finally:
-            state["active"] -= 1
-            if ctx:
-                try: await ctx.close()
-                except Exception: pass
-            if gen is not None: await page_done(gen)
+    # Queued too long: the caller has given up, so loading the page would only lengthen the queue for everyone else.
+    wait = max(3, deadline - 5 - time.time()); t0 = time.time()
+    try: await asyncio.wait_for(sem.acquire(), wait)
+    except asyncio.TimeoutError:
+        count("queue_expired"); log(event="queue_expired", host=urllib.parse.urlsplit(url).hostname, waited=round(time.time() - t0), active=state["active"])
+        raise TimeoutError(f"Timeout {int(wait * 1000)}ms exceeded (all {MAX_PAGES} browser pages busy)") from None
+    try:
+        limit = max(10, deadline - time.time()) + PAGE_GRACE_S
+        try: return await asyncio.wait_for(_load(url, deadline, *args, **kw), limit)
+        except asyncio.TimeoutError:
+            state["hard_timeouts"] += 1; count("page_hard_timeouts")
+            log(event="page_hard_timeout", host=urllib.parse.urlsplit(url).hostname, secs=round(limit), gen=state["gen"])
+            if state["hard_timeouts"] >= HARD_TIMEOUTS_TO_RECYCLE: state["contexts"] = RECYCLE_AFTER   # suspect browser: replace it
+            raise TimeoutError(f"Timeout {int(limit * 1000)}ms exceeded (hard page limit)") from None
+    finally: sem.release()
+
+async def _load(url, deadline, wait_after_load=0, headers=None, check_selector=None, skip_tls=False, actions=None, screenshot=False, full_page=False, block_media=BLOCK_MEDIA):
+    state["active"] += 1
+    ctx = None; gen = None
+    try:
+        ctx, pp, gen = await new_context(url, skip_tls, headers, block_media and not screenshot)
+        page = await ctx.new_page()
+        last_doc = []
+        page.on("response", lambda r: last_doc.append(r) if r.request.is_navigation_request() and r.frame == page.main_frame else None)
+        resp = await page.goto(url, wait_until="domcontentloaded", timeout=max(5000, int((deadline - time.time()) * 1000)))
+        status = resp.status if resp else 0
+        ctype = (resp.headers.get("content-type", "") if resp else "") or ""
+        if DOCUMENT_RE.search(ctype): raise DocumentResponse(ctype)
+        if ctype and not re.search(r"html|xml", ctype) and resp:
+            raw = await resp.body()
+            if raw[:5] == b"%PDF-": raise DocumentResponse("application/pdf")
+            m = re.search(r"charset=([\w-]+)", ctype)
+            try: body = raw.decode(m.group(1) if m else "utf-8", errors="replace")
+            except LookupError: body = raw.decode("utf-8", errors="replace")
+            return {"content": body, "pageStatusCode": status, "contentType": ctype}
+        await smart_wait(page, wait_after_load, deadline)
+        if check_selector:
+            try: await page.wait_for_selector(check_selector, timeout=max(1000, int((deadline - time.time()) * 1000)))
+            except Exception: pass
+        # A bot challenge often answers 403/503 first, then reloads the real page: report the final document's status.
+        if last_doc and last_doc[-1] is not resp:
+            try: status = last_doc[-1].status
+            except Exception: pass
+        if status in (403, 429, 503) and SOFT_BLOCK_OVERRIDE:
+            try:
+                title = (await page.title()) or ""
+                text_n = await page.evaluate("() => (document.body && document.body.innerText || '').length")
+                if text_n > 1500 and not CHALLENGE_RE.search(title) and not re.search(r"access denied|forbidden|blocked|captcha|not authorized|unusual traffic", title, re.I):
+                    log(event="soft_block_override", host=urllib.parse.urlsplit(url).hostname, original_status=status, text=text_n); count("soft_block_overrides")
+                    status = 200
+            except Exception: pass
+        act = await run_actions(page, actions, deadline) if actions else None
+        if actions: await page.wait_for_timeout(500)
+        html = await page.content()
+        out = {"content": html, "pageStatusCode": status, "contentType": ctype or "text/html", "url": page.url, "title": await page.title()}
+        if screenshot:
+            out["screenshot"] = "data:image/png;base64," + base64.b64encode(await page.screenshot(full_page=full_page)).decode()
+        if act is not None: out["actions"] = act
+        if PERSIST and status and status < 400:
+            try: save_profile(pp, await ctx.storage_state())
+            except Exception: pass
+        return out
+    finally:
+        state["active"] -= 1
+        if ctx:
+            try: await asyncio.wait_for(ctx.close(), CLOSE_TIMEOUT_S)
+            except Exception: pass
+        if gen is not None: await page_done(gen)
 
 async def fallback(body):
     async with ClientSession(timeout=ClientTimeout(total=(body.get("timeout") or 60000) / 1000 + 5)) as s:
@@ -254,6 +307,10 @@ async def h_scrape(req):
         log(event="scrape", host=urllib.parse.urlsplit(url).hostname, status=r["pageStatusCode"], chars=len(r["content"]), secs=round(time.time() - t0, 2))
         count("scrapes"); count(f"status_{r['pageStatusCode'] // 100}xx" if r["pageStatusCode"] else "status_0")
         return web.json_response({k: r[k] for k in ("content", "pageStatusCode", "contentType") if k in r})
+    except DocumentResponse as e:
+        # HTTP 500 sends Firecrawl to its plain-fetch engine, which recognises the file type and runs the right parser.
+        log(event="document", host=urllib.parse.urlsplit(url).hostname, type=str(e)[:80]); count("documents_passed_on")
+        return web.json_response({"error": f"document: {e}"}, status=500)
     except Exception as e:
         log(event="scrape_error", host=urllib.parse.urlsplit(url or "").hostname, error=f"{type(e).__name__}: {e}"[:300], secs=round(time.time() - t0, 2))
         m = re.search(r"NS_[A-Z_]+|Timeout", str(e)); count("error_" + (m.group(0) if m else type(e).__name__))

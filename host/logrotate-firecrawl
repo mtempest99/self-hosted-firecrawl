@@ -1,4 +1,5 @@
 /var/log/firecrawl/*.jsonl /var/log/firecrawl/*.log {
+    su root adm
     daily
     rotate 14
     compress
